@@ -10,10 +10,10 @@ using UnityEngine.UI;
 
 public class SmartAgent : MonoBehaviour
 {
-    [Header("Conex„o com o modelo local")]
+    [Header("Conex√£o com o modelo local")]
     private string apiUrl = "http://192.168.0.229:11434/api/chat";
 
-    [Header("ReferÍncias da UI")]
+    [Header("Refer√™ncias da UI")]
     public TMP_InputField inputField;
     public TMP_Text answerText;
     public Button sendButton;
@@ -26,6 +26,7 @@ public class SmartAgent : MonoBehaviour
     private List<ChatMessage> conversationHistory;
 
     private bool isProcessing = false;
+    // Voce deberia consultar as estructuras de prompt comunes
     private readonly string systemPrompt = "You are a helpful assistant that in charge to work only with geometric figures, " +
         "take the principal user request and consider only possible actions related to the listed tools" +
         "you can call the tool the amount of times that the user request." +
@@ -103,7 +104,7 @@ public class SmartAgent : MonoBehaviour
                 if (request.result != UnityWebRequest.Result.Success)
                 {
                     Debug.LogError("Erro: " + request.error + " | " + request.downloadHandler.text);
-                    answerText.text = "Erro de conex„o.";
+                    answerText.text = "Erro de conex√£o.";
                 }
                 else
                 {
@@ -145,13 +146,13 @@ public class SmartAgent : MonoBehaviour
             }
             else
             {
-                answerText.text = "Resposta inv·lida da API.";
+                answerText.text = "Resposta inv√°lida da API.";
             }
         }
         catch (System.Exception e)
         {
             Debug.LogError("Falha ao processar JSON: " + e.Message);
-            answerText.text = "N„o entendi a resposta.";
+            answerText.text = "N√£o entendi a resposta.";
         }
     }
 
@@ -171,7 +172,7 @@ public class SmartAgent : MonoBehaviour
             if (functionName == "instantiate_object")
             {
                 InstantiateObject(arguments);
-                responseMessage += $"Instanciei o objeto '{arguments["object_type"]}' n˙mero {cont}.\n";
+                responseMessage += $"Instanciei o objeto '{arguments["object_type"]}' n√∫mero {cont}.\n";
             }
             else if (functionName == "get_objects")
             {
@@ -224,7 +225,7 @@ public class SmartAgent : MonoBehaviour
 
     public void InstantiateObject(Dictionary<string, object> arguments)
     {
-        if (!arguments.TryGetValue("object_type", out object typeObj)) { answerText.text = "Erro: Tipo de objeto n„o especificado."; return; }
+        if (!arguments.TryGetValue("object_type", out object typeObj)) { answerText.text = "Erro: Tipo de objeto n√£o especificado."; return; }
         string objectType = typeObj.ToString(); 
 
         int quantidade = (int)(arguments.TryGetValue("number_instances", out object number_) ? System.Convert.ToSingle(number_) : 0);
@@ -244,7 +245,7 @@ public class SmartAgent : MonoBehaviour
             }
             newObject.name = $"{objectType}_from_LLM"+cont;
             newObject.transform.position = position;
-            answerText.text = $"Criei um '{objectType}' na posiÁ„o {position}.";
+            answerText.text = $"Criei um '{objectType}' na posi√ß√£o {position}.";
         
     }
 
@@ -252,7 +253,7 @@ public class SmartAgent : MonoBehaviour
     {
         
         if (!arguments.TryGetValue("resource_name", out object assetNameObj)) {
-            return "Falha: O par‚metro obrigatÛrio 'resource_name' n„o foi fornecido na chamada da ferramenta.";
+            return "Falha: O par√¢metro obrigat√≥rio 'resource_name' n√£o foi fornecido na chamada da ferramenta.";
         }
         string assetPath = assetNameObj.ToString();
 
@@ -267,7 +268,7 @@ public class SmartAgent : MonoBehaviour
 
         else
         {
-            return $"Falha: O objeto '{assetPath}' n„o foi encontrado. ";
+            return $"Falha: O objeto '{assetPath}' n√£o foi encontrado. ";
         }
 
 
@@ -359,4 +360,5 @@ public class FunctionCall
 {
     [JsonProperty("name")] public string Name;
     [JsonProperty("arguments")] public Dictionary<string, object> Arguments;
+
 }
