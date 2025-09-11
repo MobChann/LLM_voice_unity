@@ -27,7 +27,7 @@ public class VoiceCommandHandler : MonoBehaviour
     {
         if (dictationExperience == null)
         {
-            dictationExperience = FindObjectOfType<AppDictationExperience>();
+            dictationExperience = Object.FindFirstObjectByType<AppDictationExperience>();
         }
 
         if (dictationExperience != null)
@@ -56,7 +56,7 @@ public class VoiceCommandHandler : MonoBehaviour
 
     private void HandleFullTranscription(string transcription)
     {
-        Debug.Log($"✅ Texto final capturado: '{transcription}'");
+        Debug.Log($"Texto final : '{transcription}'");
 
         if (transcriptionDisplayText != null)
         {

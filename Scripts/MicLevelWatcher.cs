@@ -9,9 +9,9 @@ public class MicLevelWatcher : MonoBehaviour
     void Awake()
     {
         if (dictation == null)
-            dictation = FindObjectOfType<AppDictationExperience>();
+            dictation = Object.FindFirstObjectByType<AppDictationExperience>();
 
-        // Callback a cada ~50?ms com valor de 0?1
+        
         dictation.DictationEvents.OnMicAudioLevelChanged.AddListener(OnLevel);
     }
 
