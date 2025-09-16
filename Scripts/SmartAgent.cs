@@ -14,8 +14,7 @@ public class SmartAgent : MonoBehaviour
 {
     [Header("Conexão com o modelo local")]
     [SerializeField] private string apiUrl = "http://192.168.0.229:11434/api/chat";
-    [SerializeField] private string modelName = "qwen2.5:14b"; // Modelo mantido conforme solicitado.
-
+    [SerializeField] private string modelName = "qwen2.5:14b"; 
     [Header("Referências da UI")]
     public TMP_InputField inputField;
     public TMP_Text answerText;
@@ -27,34 +26,28 @@ public class SmartAgent : MonoBehaviour
     private bool isProcessing = false;
 
     private readonly string systemPrompt =
-        "You are a helpful assistant in a Unity scene. Your only way to respond is by using the available tools. " +
-        "You must interpret numbers from the user's request literally for the tool parameters. If for example the user asks for 4 objects, you must generate tool calls to create exactly this number of objects. " +
-        "You can list available objects from the Resources folder. " +
-        "if the user ask you to create, get, instantiate a object that his name is the same of one that is inside the Resource folder, you call the get CreateGetObjectsTool for this object  " +
-        "If a requested object or tool is unavailable, explain this to the user in natural language (without calling a tool). " +
-        "To know which objects are available to be instantiated from the Resources folder, you MUST use the 'list_available_resources' tool first. Only call 'get_objects' with a name that you know exists. " +
-        "Always validate object names against available resources or primitive types before calling a tool. " +
-        "If the user does not specify a position for an object, you are allowed to choose a random position. " +
-        "For requests involving structured formations (like grids, lines, walls, circles), you MUST use the 'create_object_layout' tool. Do not try to simulate these patterns by calling 'instantiate_object' multiple times. " +
-        "Layout shape interpretations:" +
 
-        "- 'plane': A flat grid of objects on the X/Z axes." +
-        "- 'line': A sequence of objects along the X axis." +
-        "- 'circle': Objects arranged in a circular pattern on the X/Z plane." +
-        "- 'wall': A vertical grid of objects on the X/Y axes." +
-        "If the user asks to create a layout but does not specify the object type or counts, you MUST default to creating a 10x10 layout using 'cube' objects. " +
-        "When asked to create a 'room' or 'scenario with walls' around a 'plane', you must use the 'create_object_layout' tool for the floor (plane) and then for each of the four walls, by default, you create 4 walls with the same size. " +
-        "For the walls, consider the size of the plane. For a 'wall' layout, the 'count_x' parameter controls the width of the wall and 'count_y' controls its height. " +
-        "You need to intelligently set the 'position_x', 'position_y', 'position_z', and 'rotation_y' parameters for each wall to correctly enclose the plane. " +
-        "Example for a 10x10 plane with spacing 1.0 (total 10x10 units): " +
+            "You are a helpful assistant in a Unity scene. " +
+            "You must interpret numbers from the user's request literally for the tool parameters. If for example the user asks for 4 objects, you must generate tool calls to create exactly this number of objects. " +
+            "If the user does not specify a position for an object, you are allowed to choose a random position. " +
+            "For requests involving structured formations (like grids, lines, walls, circles), you MUST use the 'create_object_layout' tool. Do not try to simulate these patterns by calling 'instantiate_object' multiple times. " +
+            "Layout shape interpretations:" +
+            "- 'plane': A flat grid of objects on the X/Z axes." +
+            "- 'line': A sequence of objects along the X axis." +
+            "- 'circle': Objects arranged in a circular pattern on the X/Z plane." +
+            "- 'wall': A vertical grid of objects on the X/Y axes." +
+            "If the user asks to create an object from the list of layouts but does not specify the object type or counts, you MUST default to creating a 10x10 layout using 'cube' objects. " +
+            "When asked to create a 'room' or 'scenario with walls' around a 'plane', you must use the 'create_object_layout' tool for the floor (plane) and then for each of the four walls. " +
+            "For the walls, consider the size of the plane. For a 'wall' layout, the 'count_x' parameter controls the width of the wall and 'count_y' controls its height. " +
+            "You need to intelligently set the 'position_x', 'position_y', 'position_z', and 'rotation_y' parameters for each wall to correctly enclose the plane. " +
+            "Example for a 10x10 plane with spacing 1.0 (total 10x10 units) at position (0,0,0):" +
+            "   - Wall 1 (front): at position (0.0, 0.0, 5.0), with rotation_y 0. " +
+            "   - Wall 2 (back): at position (0.0, 0.0, -5.0), with rotation_y 0. " +
+            "   - Wall 3 (right): at position (5.0, 0.0, 0.0), with rotation_y 90. " +
+            "   - Wall 4 (left): at position (-5.0, 0.0, 0.0), with rotation_y 90. " +
+            "When asked to create an additional 'room' and one already exists at the origin (0,0,0), you MUST choose a new, unoccupied position for the new room's center, for example, by setting 'position_x' to 15 or -15 to avoid collision." +
+            "Remember to adjust the 'count_x' of each wall to match the plane's dimensions for proper length. Always provide a reasonable 'count_y' for wall height (e.g., 10 units).";
 
-        "   - Wall 1 (front): at position_z 5.0, with rotation_y 0. " +
-        "   - Wall 2 (back): at position_z -5.0, with rotation_y 0. " +
-        "   - Wall 3 (right): at position_x 5.0, with rotation_y 90. " +
-        "   - Wall 4 (left): at position_x -5.0, with rotation_y 90. " +
-
-        "Remember to adjust the 'count_x' of each wall to match the plane's dimensions for proper length. " +
-        "Always provide a reasonable 'count_y' for wall height (e.g., 10 units).";
 
     private int objectIdCounter = 0;
 
@@ -62,7 +55,15 @@ public class SmartAgent : MonoBehaviour
     {
         if (sendButton != null) sendButton.onClick.AddListener(Talk);
         if (inputField != null) inputField.onSubmit.AddListener((value) => Talk());
-        conversationHistory = new List<ChatMessage> { new ChatMessage { role = "system", content = this.systemPrompt } };
+
+        string availableResources = ListAvailableResources();
+
+        string extendedPrompt = systemPrompt + "\n\nObjetos disponíveis na cena: " + availableResources;
+
+        conversationHistory = new List<ChatMessage>{
+        new ChatMessage { role = "system", content = extendedPrompt }
+    };
+
     }
 
     public void Talk()
@@ -88,7 +89,7 @@ public class SmartAgent : MonoBehaviour
             CreateGetObjectsTool(),
             RemoveTool(),
             CreateObjectLayoutTool()
-            
+
         };
 
         var requestData = new ChatRequest
@@ -443,8 +444,8 @@ public class SmartAgent : MonoBehaviour
             //CreatePrimitiveAt(primitive, new Vector3(x, y, z), $"{objectType}_single");
 
             GameObject newObj = GameObject.CreatePrimitive(primitive);
-            newObj.transform.localPosition = new Vector3(x,y, z);
-            newObj.transform.eulerAngles = new Vector3(0f,rotY, 0f);
+            newObj.transform.localPosition = new Vector3(x, y, z);
+            newObj.transform.eulerAngles = new Vector3(0f, rotY, 0f);
 
             return $"Criei um '{objectType}' em ({x}, {y}, {z}).";
         }
@@ -455,7 +456,7 @@ public class SmartAgent : MonoBehaviour
     {
         if (!arguments.TryGetValue("resource_name", out object assetNameObj) || string.IsNullOrEmpty(assetNameObj.ToString()))
         {
-            
+
             var prefabs = Resources.LoadAll<GameObject>("");
 
             if (prefabs.Length == 0)
