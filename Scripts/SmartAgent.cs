@@ -1,7 +1,9 @@
+Ôªø
 using Newtonsoft.Json;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using TMPro;
 using UnityEngine;
@@ -10,42 +12,58 @@ using UnityEngine.UI;
 
 public class SmartAgent : MonoBehaviour
 {
-    [Header("Conex„o com o modelo local")]
-    private string apiUrl = "http://192.168.0.229:11434/api/chat";
-
-    [Header("ReferÍncias da UI")]
+    [Header("Conex√£o com o modelo local")]
+    [SerializeField] private string apiUrl = "http://192.168.0.229:11434/api/chat";
+    [SerializeField] private string modelName = "qwen2.5:14b"; 
+    [Header("Refer√™ncias da UI")]
     public TMP_InputField inputField;
     public TMP_Text answerText;
     public Button sendButton;
 
     private Coroutine messageCoroutine;
-
-
-    //Lembrando do historico da conversao
-
+    private List<GameObject> manipulatableObjects = new List<GameObject>();
     private List<ChatMessage> conversationHistory;
-
     private bool isProcessing = false;
-    private readonly string systemPrompt = "You are a helpful assistant that in charge to work only with geometric figures, " +
-        "take the principal user request and consider only possible actions related to the listed tools" +
-        "you can call the tool the amount of times that the user request." +
-        "you can acess the Resources folder and tell what objects there is inside" +
-        "If a requested object or tool does not exist or is unavailable, you must explain this to the user directly in natural language." +
-        "Always consider the content of the Resources folder when validating object names." +
-        "If the user dont specified the position that he wants the objects, you can choose some random position";
+
+    private readonly string systemPrompt =
+
+            "You are a helpful assistant in a Unity scene. " +
+            "You must interpret numbers from the user's request literally for the tool parameters. If for example the user asks for 4 objects, you must generate tool calls to create exactly this number of objects. " +
+            "If the user does not specify a position for an object, you are allowed to choose a random position. " +
+            "For requests involving structured formations (like grids, lines, walls, circles), you MUST use the 'create_object_layout' tool. Do not try to simulate these patterns by calling 'instantiate_object' multiple times. " +
+            "Layout shape interpretations:" +
+            "- 'plane': A flat grid of objects on the X/Z axes." +
+            "- 'line': A sequence of objects along the X axis." +
+            "- 'circle': Objects arranged in a circular pattern on the X/Z plane." +
+            "- 'wall': A vertical grid of objects on the X/Y axes." +
+            "If the user asks to create an object from the list of layouts but does not specify the object type or counts, you MUST default to creating a 10x10 layout using 'cube' objects. " +
+            "When asked to create a 'room' or 'scenario with walls' around a 'plane', you must use the 'create_object_layout' tool for the floor (plane) and then for each of the four walls. " +
+            "For the walls, consider the size of the plane. For a 'wall' layout, the 'count_x' parameter controls the width of the wall and 'count_y' controls its height. " +
+            "You need to intelligently set the 'position_x', 'position_y', 'position_z', and 'rotation_y' parameters for each wall to correctly enclose the plane. " +
+            "Example for a 10x10 plane with spacing 1.0 (total 10x10 units) at position (0,0,0):" +
+            "   - Wall 1 (front): at position (0.0, 0.0, 5.0), with rotation_y 0. " +
+            "   - Wall 2 (back): at position (0.0, 0.0, -5.0), with rotation_y 0. " +
+            "   - Wall 3 (right): at position (5.0, 0.0, 0.0), with rotation_y 90. " +
+            "   - Wall 4 (left): at position (-5.0, 0.0, 0.0), with rotation_y 90. " +
+            "When asked to create an additional 'room' and one already exists at the origin (0,0,0), you MUST choose a new, unoccupied position for the new room's center, for example, by setting 'position_x' to 15 or -15 to avoid collision." +
+            "Remember to adjust the 'count_x' of each wall to match the plane's dimensions for proper length. Always provide a reasonable 'count_y' for wall height (e.g., 10 units).";
 
 
-    int number_instances = 0;
-    int cont = 0;
+    private int objectIdCounter = 0;
+
     void Start()
     {
         if (sendButton != null) sendButton.onClick.AddListener(Talk);
         if (inputField != null) inputField.onSubmit.AddListener((value) => Talk());
 
-        conversationHistory = new List<ChatMessage>
-        {
-            new ChatMessage{ role = "system" , content = this.systemPrompt }
-        };
+        string availableResources = ListAvailableResources();
+
+        string extendedPrompt = systemPrompt + "\n\nObjetos dispon√≠veis na cena: " + availableResources;
+
+        conversationHistory = new List<ChatMessage>{
+        new ChatMessage { role = "system", content = extendedPrompt }
+    };
+
     }
 
     public void Talk()
@@ -55,7 +73,6 @@ public class SmartAgent : MonoBehaviour
         if (string.IsNullOrWhiteSpace(userMessage)) return;
         StartCoroutine(SendRequest(userMessage));
         inputField.text = "";
-        Debug.Log("teste");
     }
 
     public IEnumerator SendRequest(string message)
@@ -64,24 +81,20 @@ public class SmartAgent : MonoBehaviour
         sendButton.interactable = false;
         inputField.interactable = false;
         answerText.text = "Processando...";
-
         conversationHistory.Add(new ChatMessage { role = "user", content = message });
-
-        var messageList = new List<ChatMessage>
-        {
-            new ChatMessage { role = "system", content = this.systemPrompt },
-            new ChatMessage { role = "user", content = message }
-        };
 
         var toolList = new List<Tool>
         {
             CreateInstantiateTool(),
-            CreateGetObjectsTool()
+            CreateGetObjectsTool(),
+            RemoveTool(),
+            CreateObjectLayoutTool()
+
         };
 
         var requestData = new ChatRequest
         {
-            model = "qwen2.5:14b",
+            model = modelName,
             messages = this.conversationHistory,
             tools = toolList,
             stream = false
@@ -97,61 +110,76 @@ public class SmartAgent : MonoBehaviour
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json");
 
-            try
+            yield return request.SendWebRequest();
+
+            if (request.result != UnityWebRequest.Result.Success)
             {
-                yield return request.SendWebRequest();
-                if (request.result != UnityWebRequest.Result.Success)
-                {
-                    Debug.LogError("Erro: " + request.error + " | " + request.downloadHandler.text);
-                    answerText.text = "Erro de conex„o.";
-                }
-                else
-                {
-                    HandleResponse(request.downloadHandler.text);
-                }
+                Debug.LogError("Erro: " + request.error + " | " + request.downloadHandler.text);
+                answerText.text = "Erro de conex√£o com o modelo.";
             }
-            finally
+            else
             {
-                isProcessing = false;
-                sendButton.interactable = true;
-                inputField.interactable = true;
-                inputField.ActivateInputField();
+                HandleResponse(request.downloadHandler.text);
             }
+
+            isProcessing = false;
+            sendButton.interactable = true;
+            inputField.interactable = true;
+            inputField.ActivateInputField();
         }
     }
 
     private void HandleResponse(string responseText)
     {
         Debug.Log("Resposta Bruta da API: " + responseText);
+
         try
         {
             var apiResponse = JsonConvert.DeserializeObject<ChatResponse>(responseText);
 
-            if (apiResponse != null && apiResponse.message != null)
+            if (apiResponse?.message == null)
             {
-                conversationHistory.Add(apiResponse.message); 
+                answerText.text = "Resposta inv√°lida da API.";
+                return;
             }
+
+            conversationHistory.Add(apiResponse.message);
+
+            List<ToolCall> toolCallsToProcess = new List<ToolCall>();
 
             if (apiResponse.message.tool_calls != null && apiResponse.message.tool_calls.Count > 0)
             {
-                foreach (var toolCall in apiResponse.message.tool_calls)
+                toolCallsToProcess.AddRange(apiResponse.message.tool_calls);
+            }
+
+            else if (!string.IsNullOrEmpty(apiResponse.message.content) && apiResponse.message.content.Trim().StartsWith("["))
+            {
+                try
+                {
+                    var callsFromString = JsonConvert.DeserializeObject<List<FunctionCall>>(apiResponse.message.content);
+                    foreach (var funcCall in callsFromString)
+                    {
+                        toolCallsToProcess.Add(new ToolCall { Function = funcCall });
+                    }
+                }
+                catch { answerText.text = apiResponse.message.content; }
+            }
+            else if (!string.IsNullOrEmpty(apiResponse.message.content))
+            {
+                answerText.text = apiResponse.message.content;
+            }
+            if (toolCallsToProcess.Count > 0)
+            {
+                foreach (var toolCall in toolCallsToProcess)
                 {
                     HandleToolCall(toolCall);
                 }
             }
-            else if (apiResponse.message.content != null)
-            {
-                answerText.text = apiResponse.message.content;
-            }
-            else
-            {
-                answerText.text = "Resposta inv·lida da API.";
-            }
         }
-        catch (System.Exception e)
+        catch (Exception e)
         {
             Debug.LogError("Falha ao processar JSON: " + e.Message);
-            answerText.text = "N„o entendi a resposta.";
+            answerText.text = "N√£o foi poss√≠vel interpretar a resposta do modelo.";
         }
     }
 
@@ -159,139 +187,374 @@ public class SmartAgent : MonoBehaviour
     {
         string functionName = toolCall.Function.Name;
         var arguments = toolCall.Function.Arguments;
+        string feedbackMessage; // Resposta da llm aos toolCalls
 
-        string responseMessage = "";
-
-        number_instances = Convert.ToInt32(arguments["number_instances"]);
-
-        for (int i = 0; i < number_instances; i++)
+        if (functionName == "instantiate_object" || functionName == "get_objects")
         {
-            cont += 1;
+            if (!arguments.TryGetValue("number_instances", out object numInstancesObj) || !int.TryParse(numInstancesObj.ToString(), out int number_instances))
+            {
+                number_instances = 1;
+            }
 
-            if (functionName == "instantiate_object")
+            string cumulativeResponse = "";
+
+            for (int i = 0; i < number_instances; i++)
             {
-                InstantiateObject(arguments);
-                responseMessage += $"Instanciei o objeto '{arguments["object_type"]}' n˙mero {cont}.\n";
+                if (functionName == "instantiate_object") cumulativeResponse += InstantiateObject(arguments) + "\n";
+                else if (functionName == "get_objects") cumulativeResponse += GetObjectFromResources(arguments) + "\n";
             }
-            else if (functionName == "get_objects")
-            {
-                string singleResponse = GetObjectFromResources(arguments);
-                responseMessage += singleResponse + "\n";
-            }
+
+            feedbackMessage = cumulativeResponse.Trim(); //limpa a string para nao ter espa√ßoes estranhos e nada do tipo
+
         }
 
-        ShowTemporaryMessage(responseMessage.Trim(), 3f); 
+        else if (functionName == "remove_object")
+        {
+            feedbackMessage = RemoveObject(arguments);
+        }
+        else if (functionName == "create_object_layout")
+        {
+            feedbackMessage = CreateObjectLayout(arguments);
+        }
+
+        else if (functionName == "list_available_resources")
+        {
+            feedbackMessage = ListAvailableResources();
+        }
+
+        else
+        {
+            Debug.LogWarning($"Fun√ß√£o desconhecida chamada: {functionName}");
+            feedbackMessage = $"Fun√ß√£o desconhecida: {functionName}";
+        }
+
+        ShowTemporaryMessage(feedbackMessage, 4f);
     }
 
     #region Tool Definitions & Implementations
 
+    private Tool CreateListResourcesTool()
+    {
+        return new Tool
+        {
+            Function = new FunctionDefinition
+            {
+                Name = "list_available_resources",
+                Description = "Lists all available GameObjects from the Resources folder that can be instantiated.",
+                Parameters = new FunctionParameters { Type = "object", Properties = new Dictionary<string, ParameterProperty>() } // No parameters
+            }
+        };
+    }
+
+    private Tool CreateObjectLayoutTool()
+    {
+        var properties = new Dictionary<string, ParameterProperty> {
+            { "object_type", new ParameterProperty { Type = "string", Description = "The primitive type of object to create (e.g., 'cube', 'sphere')."}},
+            { "layout_shape", new ParameterProperty { Type = "string", Description = "The geometric shape of the layout.", Enum = new List<string> { "plane", "line", "circle", "wall" }}},
+            { "count_x", new ParameterProperty { Type = "integer", Description = "Number of objects along the X axis. Defaults to 10." }},
+            { "count_y", new ParameterProperty { Type = "integer", Description = "Number of objects along the Y axis (for 'wall'). Defaults to 10." }},
+            { "count_z", new ParameterProperty { Type = "integer", Description = "Number of objects along the Z axis (for 'plane'). Defaults to 10." }},
+            { "spacing", new ParameterProperty { Type = "number", Description = "Distance between objects. Defaults to 1.0." }},
+            { "position_x", new ParameterProperty { Type = "number", Description = "The starting X coordinate for the layout's origin." } },
+            { "position_y", new ParameterProperty { Type = "number", Description = "The starting Y coordinate for the layout's origin." } },
+            { "position_z", new ParameterProperty { Type = "number", Description = "The starting Z coordinate for the layout's origin." } },
+            { "rotation_y", new ParameterProperty { Type = "number", Description = "The rotation in degrees around the Y (vertical) axis. Defaults to 0." } }
+        };
+        return new Tool
+        {
+            Function = new FunctionDefinition
+            {
+                Name = "create_object_layout",
+                Description = "Creates many objects in a specific geometric pattern (wall, plane, etc.) at a specific origin and rotation.",
+                Parameters = new FunctionParameters { Type = "object", Properties = properties, Required = new List<string> { "layout_shape", "object_type" } }
+            }
+        };
+    }
+
     private Tool CreateInstantiateTool()
     {
-        var properties = new Dictionary<string, ParameterProperty>
-        {
-            { "object_type", new ParameterProperty { Type = "string", Description = "The type of primitive to create.", Enum = new List<string> { "cube", "sphere", "capsule" } } },
-            { "number_instances", new ParameterProperty { Type = "number", Description = "The amount of times that you call the tool." }},
+        var properties = new Dictionary<string, ParameterProperty> {
+            { "object_type", new ParameterProperty { Type = "string", Description = "The type of primitive to create.", Enum = new List<string> { "cube", "sphere", "capsule" }}},
+            { "number_instances", new ParameterProperty { Type = "integer", Description = "Number of objects to create. Defaults to 1." }},
             { "position_x", new ParameterProperty { Type = "number", Description = "The X coordinate." } },
             { "position_y", new ParameterProperty { Type = "number", Description = "The Y coordinate." } },
+            { "rotation_y", new ParameterProperty { Type = "number", Description = "The rotation in degrees around the Y (vertical) axis. Defaults to 0." } },
             { "position_z", new ParameterProperty { Type = "number", Description = "The Z coordinate." } }
         };
-        var parameters = new FunctionParameters { Type = "object", Properties = properties, Required = new List<string> { "object_type" } };
-        var definition = new FunctionDefinition { Name = "instantiate_object", Description = "Creates a 3D primitive objects." +
-            "If the user request to instantiate a object that is not a sphere, cube or a capsule, respond that this object is unavailable" 
-            , Parameters = parameters };
-        return new Tool { Function = definition };
+
+        return new Tool
+        {
+            Function = new FunctionDefinition
+            {
+                Name = "instantiate_object",
+                Description = "Creates one or more primitive 3D objects at a specific origin and rotation.",
+                Parameters = new FunctionParameters { Type = "object", Properties = properties, Required = new List<string> { "object_type" } }
+            }
+        };
+
     }
 
     private Tool CreateGetObjectsTool()
     {
-        var properties = new Dictionary<string, ParameterProperty>
-        {
-            { "resource_name", new ParameterProperty { Type = "string", Description = "Name of the object (Prefab) inside the Resources folder." } },
-            { "number_instances", new ParameterProperty { Type = "number", Description = "The amount of times that you call the tool." }}
+        var properties = new Dictionary<string, ParameterProperty> {
+
+            { "resource_name", new ParameterProperty { Type = "string", Description = "Name of the prefab object inside the Resources folder." } },
+            { "position_x", new ParameterProperty { Type = "number", Description = "The X coordinate." } },
+            { "position_y", new ParameterProperty { Type = "number", Description = "The Y coordinate." } },
+            { "rotation_y", new ParameterProperty { Type = "number", Description = "The rotation in degrees around the Y (vertical) axis. Defaults to 0." } },
+            { "position_z", new ParameterProperty { Type = "number", Description = "The Z coordinate." } },
+            { "number_instances", new ParameterProperty { Type = "integer", Description = "Number of objects to get from Resources. Defaults to 1." }}
+
         };
-        var parameters = new FunctionParameters { Type = "object", Properties = properties, Required = new List<string> { "resource_name" } };
-        var definition = new FunctionDefinition { Name = "get_objects", Description = "Instantiates an object from the Resources folder." +
-            "Instantiates an object from the Resources folder. If the user asks to get an object that exists in the Resources folder, this function should be called." +
-            "if the user ask to get or create something with the same name of a object that it is in the Resources folder, this function should be called" +
-            "in case the user dont specified the name of the folder, assume that he is talking about the Resorces folder" +
-            "the user dont have to specified the type, for example if he ask to get the three, and there is a three inside the Resource foldes, you just call the tool on this gameobject withou having to specified the type of the object with for example three_cube" +
-            "In case the user especified the number to get, you call the tool this amount of times, for example : create 20 three, that means that you should call this tool on this gameObject 20 times" +
-            "if the user asks to get a [object_name] or create or other things similar to this, you should look in to the Resource folder, if you dont find the [object_name] in the folder, respond that you did not found this object" +
-            "In case the user ask to be replaced in random positions, you call the tool and create the game object in two differents random position"
-            , Parameters = parameters };
-        return new Tool { Function = definition };
+        return new Tool
+        {
+            Function = new FunctionDefinition
+            {
+                Name = "get_objects",
+                Description = "Creates an object from a prefab. If a name is given, it creates that object. If no name is given, it lists available objects.",
+                Parameters = new FunctionParameters { Type = "object", Properties = properties, Required = new List<string> { "resource_name" } }
+            }
+        };
     }
 
-    public void InstantiateObject(Dictionary<string, object> arguments)
+    //TEM QUE MELHORAR ESSE REMOVER PQ AS VEZES ELE N√ÉO EXCLUI TUDO, POR EXEMPLO SE EU CRIO UM ROOM E PE√áO PARA ELE EXCLUIR ROOM, ELE SO EXCLUI UMA DAS PAREDES 
+    private Tool RemoveTool()
     {
-        if (!arguments.TryGetValue("object_type", out object typeObj)) { answerText.text = "Erro: Tipo de objeto n„o especificado."; return; }
-        string objectType = typeObj.ToString(); 
-
-        int quantidade = (int)(arguments.TryGetValue("number_instances", out object number_) ? System.Convert.ToSingle(number_) : 0);
-        float x = arguments.TryGetValue("position_x", out object xVal) ? System.Convert.ToSingle(xVal) : 0f;
-        float y = arguments.TryGetValue("position_y", out object yVal) ? System.Convert.ToSingle(yVal) : 0f;
-        float z = arguments.TryGetValue("position_z", out object zVal) ? System.Convert.ToSingle(zVal) : 0f;
-        Vector3 position = new Vector3(x, y, z);
-
-        GameObject newObject;
-        
-            switch (objectType.ToLower())
+        var properties = new Dictionary<string, ParameterProperty> {
+            { "object_type", new ParameterProperty { Type = "string", Description = "The type of object to remove (e.g., 'cube', 'sphere' , plane, room, wall)."}},
+            { "quantity", new ParameterProperty { Type = "integer", Description = "The number of objects to remove. Defaults to 1."}}
+        };
+        return new Tool
+        {
+            Function = new FunctionDefinition
             {
-                case "cube": newObject = GameObject.CreatePrimitive(PrimitiveType.Cube); break;
-                case "sphere": newObject = GameObject.CreatePrimitive(PrimitiveType.Sphere); break;
-                case "capsule": newObject = GameObject.CreatePrimitive(PrimitiveType.Capsule); break;
-                default: answerText.text = $"Tipo desconhecido: '{objectType}'."; return;
+                Name = "remove_object",
+                Description = "Removes a specified quantity of the most recently created objects of a specific type.",
+                Parameters = new FunctionParameters { Type = "object", Properties = properties, Required = new List<string> { "object_type" } }
             }
-            newObject.name = $"{objectType}_from_LLM"+cont;
-            newObject.transform.position = position;
-            answerText.text = $"Criei um '{objectType}' na posiÁ„o {position}.";
-        
+        };
+    }
+
+    public string CreateObjectLayout(Dictionary<string, object> arguments)
+    {
+        if (!arguments.TryGetValue("object_type", out object typeObj)) return "Erro: 'object_type' n√£o fornecido.";
+        string objectType = typeObj.ToString();
+
+        if (!arguments.TryGetValue("layout_shape", out object shapeObj)) return "Erro: 'layout_shape' n√£o fornecido.";
+        string layoutShape = shapeObj.ToString();
+
+        if (!Enum.TryParse<PrimitiveType>(objectType, true, out PrimitiveType primitive))
+            return $"Erro: Tipo de objeto desconhecido '{objectType}'.";
+
+        int countX = arguments.TryGetValue("count_x", out object cX) ? Convert.ToInt32(cX) : 10;
+        int countY = arguments.TryGetValue("count_y", out object cY) ? Convert.ToInt32(cY) : 10;
+        int countZ = arguments.TryGetValue("count_z", out object cZ) ? Convert.ToInt32(cZ) : 10;
+
+        float spacing = arguments.TryGetValue("spacing", out object sp) ? Convert.ToSingle(sp) : 1.0f;
+
+        float posX = arguments.TryGetValue("position_x", out object pX) ? Convert.ToSingle(pX) : 0f;
+        float posY = arguments.TryGetValue("position_y", out object pY) ? Convert.ToSingle(pY) : 0f;
+        float posZ = arguments.TryGetValue("position_z", out object pZ) ? Convert.ToSingle(pZ) : 0f;
+
+        Vector3 startPosition = new Vector3(posX, posY, posZ);
+
+        float rotationY = arguments.TryGetValue("rotation_y", out object rY) ? Convert.ToSingle(rY) : 0f;
+
+        int objectsCreated = 0;
+
+        GameObject layoutParent = new GameObject($"{layoutShape}_{objectType}_Parent_{objectIdCounter}");
+
+        layoutParent.transform.position = startPosition;
+        layoutParent.transform.eulerAngles = new Vector3(0, rotationY, 0);
+
+        switch (layoutShape.ToLower())
+        {
+            case "plane":
+                Vector3 planeOffset = new Vector3(-countX * spacing / 2.0f, 0, -countZ * spacing / 2.0f);
+                for (int x = 0; x < countX; x++) for (int z = 0; z < countZ; z++)
+                    {
+                        CreatePrimitiveAt(primitive, planeOffset + new Vector3(x * spacing, 0, z * spacing), $"{objectType}", layoutParent.transform);
+                        objectsCreated++;
+                    }
+                break;
+
+            case "wall":
+                Vector3 wallOffset = new Vector3(-countX * spacing / 2.0f, 0, 0);
+                for (int x = 0; x < countX; x++) for (int y = 0; y < countY; y++)
+                    {
+                        CreatePrimitiveAt(primitive, wallOffset + new Vector3(x * spacing, y * spacing, 0), $"{objectType}", layoutParent.transform);
+                        objectsCreated++;
+                    }
+                break;
+
+            default:
+                Destroy(layoutParent);
+                return $"Layout desconhecido: '{layoutShape}'.";
+        }
+
+        return $"Criei {objectsCreated} objetos '{objectType}' no layout '{layoutShape}' em {startPosition} com rota√ß√£o {rotationY}¬∫.";
+
+    }
+
+    public string ListAvailableResources()
+    {
+        // Scans the root of the Resources folder for all GameObject prefabs
+        var prefabs = Resources.LoadAll<GameObject>("");
+
+        if (prefabs.Length == 0)
+        {
+            return "No objects found in the Resources folder.";
+        }
+
+        // Extracts the name of each prefab and joins them into a single string
+        var prefabNames = prefabs.Select(p => p.name);
+        return $"Available objects: {string.Join(", ", prefabNames)}.";
+    }
+
+    private void CreatePrimitiveAt(PrimitiveType primitive, Vector3 localPosition, string namePrefix, Transform parent = null)
+    {
+        GameObject newObj = GameObject.CreatePrimitive(primitive);
+        newObj.name = $"{namePrefix}_{objectIdCounter++}";
+        manipulatableObjects.Add(newObj);
+
+        if (parent != null)
+        {
+            newObj.transform.SetParent(parent);
+            newObj.transform.localPosition = localPosition;
+        }
+        else
+        {
+            newObj.transform.position = localPosition;
+        }
+    }
+
+    public string InstantiateObject(Dictionary<string, object> arguments)
+    {
+        if (!arguments.TryGetValue("object_type", out object typeObj)) return "Erro: Tipo de objeto n√£o especificado.";
+        string objectType = typeObj.ToString();
+
+        float x = arguments.TryGetValue("position_x", out object xVal) ? Convert.ToSingle(xVal) : UnityEngine.Random.Range(-10f, 10f);
+        float y = arguments.TryGetValue("position_y", out object yVal) ? Convert.ToSingle(yVal) : 0f;
+        float z = arguments.TryGetValue("position_z", out object zVal) ? Convert.ToSingle(zVal) : UnityEngine.Random.Range(-10f, 10f);
+
+        float rotY = arguments.TryGetValue("rotation_y", out object rY) ? Convert.ToSingle(rY) : 0f;
+
+        if (Enum.TryParse<PrimitiveType>(objectType, true, out PrimitiveType primitive))
+        {
+            //CreatePrimitiveAt(primitive, new Vector3(x, y, z), $"{objectType}_single");
+
+            GameObject newObj = GameObject.CreatePrimitive(primitive);
+            newObj.transform.localPosition = new Vector3(x, y, z);
+            newObj.transform.eulerAngles = new Vector3(0f, rotY, 0f);
+
+            return $"Criei um '{objectType}' em ({x}, {y}, {z}).";
+        }
+        return $"Tipo desconhecido: '{objectType}'.";
     }
 
     public string GetObjectFromResources(Dictionary<string, object> arguments)
     {
-        
-        if (!arguments.TryGetValue("resource_name", out object assetNameObj)) {
-            return "Falha: O par‚metro obrigatÛrio 'resource_name' n„o foi fornecido na chamada da ferramenta.";
+        if (!arguments.TryGetValue("resource_name", out object assetNameObj) || string.IsNullOrEmpty(assetNameObj.ToString()))
+        {
+
+            var prefabs = Resources.LoadAll<GameObject>("");
+
+            if (prefabs.Length == 0)
+            {
+                return "No objects found in the Resources folder.";
+            }
+
+            var prefabNames = prefabs.Select(p => p.name);
+
+            return $"Available objects: {string.Join(", ", prefabNames)}.";
         }
+
         string assetPath = assetNameObj.ToString();
 
         GameObject loadedPrefab = Resources.Load<GameObject>(assetPath);
 
         if (loadedPrefab != null)
         {
-            GameObject instance = Instantiate(loadedPrefab);
-            instance.name = $"{loadedPrefab.name}_{cont}";
-            return $"Sucesso: O objeto '{assetPath}' foi instanciado.";
+            float x = arguments.TryGetValue("position_x", out object xVal) ? Convert.ToSingle(xVal) : UnityEngine.Random.Range(-10f, 10f);
+            float y = arguments.TryGetValue("position_y", out object yVal) ? Convert.ToSingle(yVal) : 0f;
+            float z = arguments.TryGetValue("position_z", out object zVal) ? Convert.ToSingle(zVal) : UnityEngine.Random.Range(-10f, 10f);
+            float rotY = arguments.TryGetValue("rotation_y", out object rY) ? Convert.ToSingle(rY) : 0f;
+
+            GameObject instance = Instantiate(loadedPrefab, new Vector3(x, y, z), Quaternion.Euler(0, rotY, 0));
+            instance.name = $"{loadedPrefab.name}_{objectIdCounter++}";
+            manipulatableObjects.Add(instance);
+            return $"Objeto '{assetPath}' instanciado dos Resources.";
         }
 
-        else
+        return $"Falha: Objeto '{assetPath}' n√£o encontrado nos Resources.";
+    }
+
+    public string RemoveObject(Dictionary<string, object> arguments)
+    {
+        if (!arguments.TryGetValue("object_type", out object typeObj)) return "Erro: Tipo de objeto n√£o especificado.";
+        string objectType = typeObj.ToString().ToLower();
+
+        if (!arguments.TryGetValue("quantity", out object quantityObj) || !int.TryParse(quantityObj.ToString(), out int quantityToRemove))
+            quantityToRemove = 1;
+
+        int removedCount = 0;
+        for (int i = 0; i < quantityToRemove; i++)
         {
-            return $"Falha: O objeto '{assetPath}' n„o foi encontrado. ";
+            GameObject objectToRemove = manipulatableObjects.FindLast(obj => {
+                if (obj == null) return false;
+                // Busca por nome do pai OU do pr√≥prio objeto, para cobrir todos os casos
+                if (obj.transform.parent != null && obj.transform.parent.name.ToLower().Contains(objectType)) return true;
+                return obj.name.ToLower().StartsWith(objectType);
+            });
+
+            if (objectToRemove != null)
+            {
+                GameObject rootToRemove = objectToRemove.transform.parent != null ? objectToRemove.transform.parent.gameObject : objectToRemove;
+
+                List<GameObject> allObjectsInLayout = new List<GameObject>();
+                if (rootToRemove.transform.childCount > 0)
+                {
+                    foreach (Transform child in rootToRemove.transform)
+                    {
+                        allObjectsInLayout.Add(child.gameObject);
+                    }
+                }
+                allObjectsInLayout.Add(rootToRemove);
+
+                foreach (var objInLayout in allObjectsInLayout)
+                {
+                    manipulatableObjects.Remove(objInLayout);
+                }
+
+                Destroy(rootToRemove);
+                removedCount++;
+            }
+            else break;
         }
-
-
+        return removedCount > 0 ? $"Removi {removedCount} objeto(s) ou layout(s) '{objectType}'." : $"Nenhum '{objectType}' encontrado.";
     }
 
     private void ShowTemporaryMessage(string message, float duration = 3f)
     {
-        if (messageCoroutine != null)
-            StopCoroutine(messageCoroutine);
-
+        if (string.IsNullOrWhiteSpace(message)) return;
+        if (messageCoroutine != null) StopCoroutine(messageCoroutine);
         messageCoroutine = StartCoroutine(ClearMessageAfterTime(message, duration));
     }
 
     private IEnumerator ClearMessageAfterTime(string message, float duration)
     {
-        answerText.text = message;
+        answerText.text = $"<i>{message}</i>";
         yield return new WaitForSeconds(duration);
-        answerText.text = ""; 
+        if (answerText.text.Contains(message))
+        {
+            answerText.text = "";
+        }
     }
-
     #endregion
 }
 
-// --- CLASSES DE DADOS PARA A API ---
+#region Data Transfer Classes
+
 
 [System.Serializable]
 public class ChatRequest
@@ -360,3 +623,4 @@ public class FunctionCall
     [JsonProperty("name")] public string Name;
     [JsonProperty("arguments")] public Dictionary<string, object> Arguments;
 }
+#endregion
